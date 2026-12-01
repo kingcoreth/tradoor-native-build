@@ -1,0 +1,59 @@
+name: Tradoor original ARM64 baseline
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+
+    steps:
+      - name: Fetch original public source
+        uses: actions/checkout@v4
+        with:
+          repository: tradoor-terminal/tradoor
+          ref: 41387b5cb41af8b5cbb3f29d5b4d0687dc47bdbc
+          persist-credentials: false
+
+      - name: Select ARM64 build tools
+        run: |
+          set -eu
+          test "$(uname -m)" = aarch64
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('Dockerfile')
+          text = p.read_text()
+          for old, new in [('x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl'), ('x86_64-linux', 'aarch64-linux')]:
+              assert old in text, f'Upstream Dockerfile changed: {old}'
+              text = text.replace(old, new)
+          p.write_text(text)
+          PY
+          df -h
+
+      - name: Compile the upstream application
+        run: |
+          set -eu
+          docker build --platform linux/arm64 -t tradoor-local:0.10.2-arm64 .
+          test "$(docker image inspect --format '{{.Architecture}}' tradoor-local:0.10.2-arm64)" = arm64
+          docker run --rm --entrypoint sh tradoor-local:0.10.2-arm64 -c 'test -x /usr/local/bin/tradoor-server && test -x /usr/local/bin/tradoor-backfill && test -x /usr/local/bin/tradoor-recorder && test -s /app/web/index.html'
+
+      - name: Save image and corresponding source
+        run: |
+          set -eu
+          mkdir -p output
+          docker save tradoor-local:0.10.2-arm64 | gzip -1 > output/tradoor-arm64.tar.gz
+          git archive --format=tar.gz --prefix=tradoor-0.10.2/ HEAD > output/tradoor-source.tar.gz
+          git diff -- Dockerfile > output/arm64-build.patch
+          git rev-parse HEAD > output/source-commit.txt
+          (cd output && sha256sum tradoor-arm64.tar.gz tradoor-source.tar.gz arm64-build.patch source-commit.txt > SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tradoor-arm64-baseline
+          path: output/
+          retention-days: 3
+          compression-level: 0
