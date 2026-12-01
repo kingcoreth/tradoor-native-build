@@ -1,0 +1,695 @@
+name: Tradoor Bitunix recorded history
+'on':
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Fetch pinned original Tradoor source
+        uses: actions/checkout@v4
+        with:
+          repository: tradoor-terminal/tradoor
+          ref: 41387b5cb41af8b5cbb3f29d5b4d0687dc47bdbc
+          persist-credentials: false
+      - name: Apply historical native chart patch
+        run: |
+          set -eu
+          cat > /tmp/calp-history.patch <<'CALP_PATCH'
+          diff --git a/Dockerfile b/Dockerfile
+          index e4e969c..f25d84e 100644
+          --- a/Dockerfile
+          +++ b/Dockerfile
+          @@ -20,9 +20,9 @@ RUN apt-get update \
+            && apt-get install -y --no-install-recommends ca-certificates curl cmake g++ make pkg-config \
+            && rm -rf /var/lib/apt/lists/*
+           RUN rustup target add wasm32-unknown-unknown \
+          - && curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN}/wasm-bindgen-${WASM_BINDGEN}-x86_64-unknown-linux-musl.tar.gz" \
+          -    | tar -xz -C /usr/local/bin --strip-components=1 "wasm-bindgen-${WASM_BINDGEN}-x86_64-unknown-linux-musl/wasm-bindgen" \
+          - && curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN}/binaryen-${BINARYEN}-x86_64-linux.tar.gz" \
+          + && curl -fsSL "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN}/wasm-bindgen-${WASM_BINDGEN}-aarch64-unknown-linux-musl.tar.gz" \
+          +    | tar -xz -C /usr/local/bin --strip-components=1 "wasm-bindgen-${WASM_BINDGEN}-aarch64-unknown-linux-musl/wasm-bindgen" \
+          + && curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/${BINARYEN}/binaryen-${BINARYEN}-aarch64-linux.tar.gz" \
+               | tar -xz -C /usr/local/bin --strip-components=2 "binaryen-${BINARYEN}/bin/wasm-opt"
+           RUN cargo install cargo-chef --version "${CARGO_CHEF}" --locked
+           COPY --from=deno /deno /usr/local/bin/deno
+          diff --git a/web/src/app/App.tsx b/web/src/app/App.tsx
+          index 9e14505..8d677cc 100644
+          --- a/web/src/app/App.tsx
+          +++ b/web/src/app/App.tsx
+          @@ -499,91 +499,17 @@ export function App() {
+             onMount(() => {
+               const chart = targetChart();
+               if (chart) focusPanel(chart.id);
+          -    // A link from Telegram opens its chart once the layout is in; new signals are told as they come.
+          -    void syncWithServer().then(() => /[?&](signal|market|script|indicator|bt)=/.test(location.search) && void import('../lib/deeplink').then((m) => m.followLink()));
+          -    startAlerts();
+          -    // Signed out by the server or another browser: said once, with the way back.
+          -    const notice = takeNotice();
+          -    if (notice) toast({ tone: 'info', title: 'Signed out', body: notice, action: () => setOverlay({ kind: 'settings' }) }, 30_000);
+          -    // Signed in on the old address (public/moved.js marks it): here once more, and the account brings the rest.
+          -    if (readPref('movedSignedIn') && !session()) {
+          -      writePref('movedSignedIn', '');
+          -      toast({ tone: 'info', title: 'tradoor moved to tradoorterminal.com', body: 'Sign in with Telegram again here: your account brings your layouts, drawings, journal and scripts along.', action: () => setOverlay({ kind: 'settings' }) }, 30_000);
+          -    }
+          -    if (!IS_CRAWLER) {
+          -      tellPresence();
+          -      void loadFormulas();
+          -      watchAnnouncements();
+          -      startReferral();
+          -      setTimeout(() => void import('../lib/signal-alerts').then((m) => m.watchSignals()), 4_000);
+          -    }
+          -    addEventListener('keydown', onKeyDown);
+          -    addEventListener('contextmenu', onContextMenu);
+          -    // An error nobody caught is said, not swallowed: in an update it also ends
+          -    // the rest of that update, and a phone has no console to read it in.
+          -    const told = new Set<string>();
+          -    addEventListener('error', (e) => {
+          -      // Another site's script says only "Script error.", or names its own address.
+          -      if ((e.filename && !e.filename.startsWith(location.origin)) || /^Script error/.test(e.message) || told.has(e.message)) return;
+          -      told.add(e.message);
+          -      toast({ tone: 'warn', title: 'Something went wrong', body: e.message }, 20_000);
+          -    });
+          -    const off = onEngineFailure(setEngineError);
+          -    onCleanup(() => {
+          -      removeEventListener('keydown', onKeyDown);
+          -      removeEventListener('contextmenu', onContextMenu);
+          -      off();
+          -    });
+          +    const stopFailure = onEngineFailure(setEngineError);
+          +    onCleanup(stopFailure);
+          +
+             });
+ 
+             return (
+               <div class="shell">
+          -      <header class="topbar">
+          -        <Brand />
+          -        <button class="item" data-tip="Commands (/ or Ctrl K)" onClick={() => setOverlay({ kind: 'palette' })}>
+          -          <Icon name="command" size={12} /> <span>{tl('Commands')}</span> <kbd>/</kbd>
+          -        </button>
+          -        <button class="item" classList={{ on: journalOpen() }} data-tip="Trading journal: every long and short position you draw" onClick={() => (setTrainingOpen(false), setJournalOpen(!journalOpen()))}>
+          -          <Icon name="pencil" size={12} /> <span>{tl('Journal')}</span>
+          -        </button>
+          -        <button class="item" classList={{ on: trainingOpen() }} data-tip="Paper trading at live prices" onClick={() => (setJournalOpen(false), setTrainingOpen(!trainingOpen()))}>
+          -          <Icon name="indicators" size={12} /> <span>{tl('Training')}</span>
+          -        </button>
+          -        <span class="layout-at">
+          -          <button class="item" classList={{ on: topMenu() === 'layouts' }} data-tip={tlf('Layouts: recommended, your own, and as a file — {0} in use', doc.name)} onPointerDown={(e) => e.stopPropagation()} onClick={() => toggle('layouts')}>
+          -            <Icon name="layout" size={12} /> <span>{tl('Layouts')}</span>
+          -          </button>
+          -          <Show when={topMenu() === 'layouts'}>
+          -            <LayoutsMenu onClose={() => setTopMenu(null)} />
+          -          </Show>
+          -        </span>
+          -        <span class="spacer" />
+          -        <span class="layout-at end">
+          -          <button class="item icon" classList={{ on: topMenu() === 'grid' }} data-tip="Charts on screen, and what they keep in step" aria-label={tl('Charts on screen')} onPointerDown={(e) => e.stopPropagation()} onClick={() => toggle('grid')}>
+          -            <LayoutIcon />
+          -          </button>
+          -          <Show when={topMenu() === 'grid'}>
+          -            <LayoutPicker onClose={() => setTopMenu(null)} />
+          -          </Show>
+          -        </span>
+          -        <Health />
+          -        <button class="item icon alerts-btn" data-tip="Price alerts" onClick={showAlertsPanel}>
+          -          <Icon name="alarm" size={13} />
+          -          <Show when={unread() > 0}>
+          -            <span class="al-badge">{unread()}</span>
+          -          </Show>
+          -        </button>
+          -        <Clock />
+          -        <button class="item icon" data-tip="Settings and colours" onClick={() => setOverlay({ kind: 'settings' })}>
+          -          <Icon name="settings" size={16} />
+          -        </button>
+          -        <button class="item icon" data-tip="Keyboard shortcuts (?)" onClick={() => setOverlay({ kind: 'help' })}>
+          -          <span>?</span>
+          -        </button>
+          -      </header>
+          +      <header class="topbar"><strong style={{color:'#a7bd79'}}> $CALP PRO · BITUNIX RECORDED HISTORY </strong><span class="spacer"/><span class="dim">24h trade-derived candles · up to 3h liquidity · not live · recorded size units unverified</span></header>
+                 <main style={{ display: 'flex', 'flex-direction': 'column', 'min-height': '0', overflow: 'hidden', position: 'relative' }}>
+                   {/* Atop the workspace, inside its row of the shell's grid: shown or not, the rows stay. */}
+          -        <AnnouncementBar />
+          +
+                   <Show when={engineError()}>{(message) => <div class="banner">{tl('▲ Charts cannot be drawn:')} {message()}</div>}</Show>
+                   <Layout />
+                   {/* Under the journal or training, which cover it the moment their code has arrived. */}
+          @@ -597,7 +523,7 @@ export function App() {
+                     <Training chart={ChartPanel} />
+                   </Show>
+                 </main>
+          -      <StatusBar />
+          +
+                 {/* A phone has its starred tools in the chart's bottom bar instead. */}
+                 <Show when={!mobile() && favsOnChart() && drawFavs().length > 0}>
+                   <FavBar />
+          diff --git a/web/src/components/Heatmap.tsx b/web/src/components/Heatmap.tsx
+          index 57cb390..1058ffd 100644
+          --- a/web/src/components/Heatmap.tsx
+          +++ b/web/src/components/Heatmap.tsx
+          @@ -183,7 +183,7 @@ export function Heatmap(own: HeatmapProps) {
+             };
+             const canvas = document.createElement('canvas');
+             canvas.className = 'heatcanvas';
+          -  const settings = () => readHeat(props.settings);
+          +  const settings = (): HeatSettings => ({ ...readHeat(props.settings), quote:false, show:'heat' as const, extend:'off' as const, cellValues:false, exchanges:'' });
+             const change = (patch: Partial<HeatSettings>) => props.onSettings(writeHeat({ ...settings(), ...patch }));
+             const [size, setSize] = createSignal({ width: 0, height: 0, dpr: devicePixelRatio });
+             const [cell, setCell] = createSignal<{ h: HeatHover; x: number; y: number } | null>(null);
+          @@ -262,8 +262,8 @@ export function Heatmap(own: HeatmapProps) {
+               change({ exchanges: [...next].join(',') });
+             };
+             // Kept in this browser as long as Settings, General keeps footprints.
+          -  createEffect(() => post({ t: 'keep', ...recorderSettings() }));
+          -  createEffect(() => onCleanup(record(markets())));
+          +  createEffect(() => post({ t: 'keep', on: false, days: 1 }));
+          +  // Historical-only preview: no live sampling or duplicate recording.
+             // The background is the heatmap's to paint under a see-through chart; a theme change reaches both.
+             createEffect(() => send({ t: 'heat', id, bg: `${hex(props.background)}00` }));
+             /** A light chart takes the heatmap's light colours: the faint end fades into the white. */
+          @@ -432,7 +432,6 @@ export function Heatmap(own: HeatmapProps) {
+                           <input type="range" min="0.1" max="1" step="0.05" value={settings().opacity} onInput={(e) => change({ opacity: Number(e.currentTarget.value) })} />
+                           <span class="num">{Math.round(settings().opacity * 100)}%</span>
+                         </div>
+          -              <Choice label="Draw" value={settings().show} options={[['heat', 'Heatmap'], ['profile', 'Book now'], ['both', 'Both']] as const} set={(show) => change({ show })} />
+                         <div class="heat-row" data-tip="The book now's bids and asks: the candles' colours, following the theme, unless chosen here">
+                           <span class="dim">Book colours</span>
+                           <label class="heat-colour" data-tip="Bids' colour">
+          @@ -454,9 +453,7 @@ export function Heatmap(own: HeatmapProps) {
+                         </button>
+                       </Show>
+                       <Show when={tab() === 'interaction'}>
+          -              <Choice label="Cell values" value={settings().cellValues} options={onOff} set={(cellValues) => change({ cellValues })} tip="Each cell's size written in it, where it is drawn big enough" />
+                         <Choice label="Compact" value={settings().compact} options={onOff} set={(compact) => change({ compact })} tip="Sizes short: 1.2K" />
+          -              <Choice label="Quote values" value={settings().quote} options={onOff} set={(quote) => change({ quote })} tip="Sizes in the quote currency rather than the coin" />
+                         <Choice label="Zoom tooltip" value={settings().lens} options={onOff} set={(lens) => change({ lens })} tip="A magnifier on the cells under the pointer" />
+                         <Choice label="Lens grid" value={settings().lensGrid} options={[[3, '3×3'], [5, '5×5']] as const} set={(lensGrid) => change({ lensGrid })} />
+                         <Choice label="Quick toolbar" value={settings().toolbar} options={onOff} set={(toolbar) => change({ toolbar })} tip="The intensity slider and these settings on the chart" />
+          diff --git a/web/src/engine/heat-worker.ts b/web/src/engine/heat-worker.ts
+          index 41ce1b5..9607085 100644
+          --- a/web/src/engine/heat-worker.ts
+          +++ b/web/src/engine/heat-worker.ts
+          @@ -99,7 +99,7 @@ const sensitivity = { high: 0, med: 1, low: 2 } as const;
+ 
+           /** The widths a chart's columns may be: the first at least a twentieth of its bar. */
+           const WIDTHS = [SAMPLE_MS, 15_000, 60_000, 300_000, 900_000, 3_600_000];
+          -const widthFor = (barMs: number) => WIDTHS.find((w) => w >= barMs / 20) ?? WIDTHS[WIDTHS.length - 1]!;
+          +const widthFor = (barMs: number) => WIDTHS.find((w) => w >= Math.max(15_000, barMs / 20)) ?? WIDTHS[WIDTHS.length - 1]!;
+ 
+           /** The markets the server records, and their rows' height: their history comes from it. */
+           const served: Promise<Map<string, number>> = fetch('/api/heatmap/markets')
+          diff --git a/web/src/engine/history.ts b/web/src/engine/history.ts
+          index b8873b6..d1c061e 100644
+          --- a/web/src/engine/history.ts
+          +++ b/web/src/engine/history.ts
+          @@ -283,6 +283,14 @@ export async function formingRows(market: string, interval: string, start: numbe
+           /** The exchange's klines opening inside the range, oldest first, the forming one included. */
+           async function rowsIn(ref: MarketRef, interval: string, range: Range, limit: number): Promise<Row[]> {
+             let rows: Row[];
+          +  if (ref.venue === 'bitunix-perp') {
+          +    const q = new URLSearchParams({market: `${ref.venue}:${ref.symbol}`, interval, limit: String(limit)});
+          +    if (range.start !== undefined) q.set('start', String(range.start));
+          +    if (range.end !== undefined) q.set('end', String(range.end));
+          +    const res = await fetch('/api/calp/candles?' + q);
+          +    if (!res.ok) throw new Error('Recorded candle history unavailable: ' + res.status);
+          +    return await res.json() as Row[];
+          +  }
+             if (ref.venue.startsWith('binance')) {
+               const path = ref.venue === 'binance-perp' ? '/fapi/v1/klines' : '/api/v3/klines';
+               let query = `${path}?symbol=${ref.symbol}&interval=${interval}&limit=${limit}`;
+          diff --git a/web/src/engine/streams.ts b/web/src/engine/streams.ts
+          index c8b537f..5feefaa 100644
+          --- a/web/src/engine/streams.ts
+          +++ b/web/src/engine/streams.ts
+          @@ -591,6 +591,7 @@ export class StreamHub {
+             private indexPoller: InstanceType<Awaited<ReturnType<typeof loadMore>>['Poller']> | null = null;
+ 
+             subscribe(venue: Venue, spec: StreamSpec, listener: StreamListener): () => void {
+          +    if (venue === 'bitunix-perp') { listener.state('stalled', false); return () => {}; }
+               const socket = socketOf(venue, spec);
+               if (!PROTOCOLS[socket] && !this.extra) {
+                 // Loaded once, then this subscription goes ahead — unless dropped meanwhile.
+          diff --git a/web/src/engine/worker.ts b/web/src/engine/worker.ts
+          index 8085096..8805ecc 100644
+          --- a/web/src/engine/worker.ts
+          +++ b/web/src/engine/worker.ts
+          @@ -800,7 +800,7 @@ class Slot {
+              */
+             private seed(gen: number, tf: TfInfo): void {
+               const ref = parseMarket(this.market);
+          -    if (!ref || ratioLegs(this.market)) return;
+          +    if (!ref || ref.venue === 'bitunix-perp' || ratioLegs(this.market)) return;
+               const feed = (this.feed ??= new LiveFeedEngine(this.timeframe));
+               const start = bar_start(this.timeframe, Date.now());
+               void formingRows(this.market, marketInterval(this.market, ref.venue, tf.live), start)
+          @@ -932,6 +932,7 @@ class Slot {
+             }
+ 
+             private startLive(gen: number, tf: TfInfo): void {
+          +    if (parseMarket(this.market)?.venue === 'bitunix-perp') { this.setStatus({ live: 'off' }); return; }
+               // Back from a lock: the bars that closed while the phone slept are asked
+               // for at once, before the stream has even found its feet again.
+               this.cleanup.push(onWake(() => void this.series?.refreshTail(true).catch(() => undefined)));
+          diff --git a/web/src/lib/exchange-marks.ts b/web/src/lib/exchange-marks.ts
+          index 5c33d59..d174a7d 100644
+          --- a/web/src/lib/exchange-marks.ts
+          +++ b/web/src/lib/exchange-marks.ts
+          @@ -27,6 +27,7 @@ const BINGX_HALF = 'M0 13v13h6c14 2 30 10 36 19c5 7-22 24-39 24h-3v26h4c15 0 35-
+           const DISC16 = { d: 'M0 8a8 8 0 1 0 16 0a8 8 0 1 0-16 0', fill: '#000' };
+ 
+           export const MARKS: Record<ExchangeId, ExchangeMark> = {
+          +  bitunix: { box: 16, paths: [{d:'M2 2h12v12H2z', fill:'#a7bd79'}] },
+             binance: {
+               box: 32,
+               paths: [
+          diff --git a/web/src/lib/exchanges.tsx b/web/src/lib/exchanges.tsx
+          index 0ec87a2..841c230 100644
+          --- a/web/src/lib/exchanges.tsx
+          +++ b/web/src/lib/exchanges.tsx
+          @@ -8,7 +8,7 @@ import { Dynamic, For } from 'solid-js/web';
+           import type { ExchangeMark } from './exchange-marks';
+           import { parseMarket, ratioLegs, venueLabel, type Venue } from './markets';
+ 
+          -export type ExchangeId = 'binance' | 'bybit' | 'okx' | 'bitget' | 'hyperliquid' | 'kraken' | 'lighter' | 'index' | 'gate' | 'htx' | 'bitfinex' | 'aster' | 'deribit' | 'coinbase' | 'bitstamp' | 'bingx' | 'blofin';
+          +export type ExchangeId = 'bitunix' | 'binance' | 'bybit' | 'okx' | 'bitget' | 'hyperliquid' | 'kraken' | 'lighter' | 'index' | 'gate' | 'htx' | 'bitfinex' | 'aster' | 'deribit' | 'coinbase' | 'bitstamp' | 'bingx' | 'blofin';
+ 
+           interface LogoProps {
+             size?: number;
+          @@ -56,6 +56,7 @@ const logo = (id: ExchangeId): Component<LogoProps> => (p) => (
+           );
+ 
+           export const EXCHANGES: Record<ExchangeId, ExchangeDef> = {
+          +  bitunix: { id: 'bitunix', name: 'Bitunix Recorded', live: true, Logo: logo('bitunix') },
+             binance: { id: 'binance', name: 'Binance', live: true, Logo: logo('binance') },
+             bybit: { id: 'bybit', name: 'Bybit', live: true, Logo: logo('bybit') },
+             okx: { id: 'okx', name: 'OKX', live: true, Logo: logo('okx') },
+          diff --git a/web/src/lib/fp-settings.ts b/web/src/lib/fp-settings.ts
+          index ac58e28..4688506 100644
+          --- a/web/src/lib/fp-settings.ts
+          +++ b/web/src/lib/fp-settings.ts
+          @@ -43,5 +43,5 @@ export function storeRecorderSettings(next: RecorderSettings): void {
+           /** Whether a market's trades can be recorded here: an exchange's, not an index or a ratio. */
+           export const recordable = (market: string): boolean => {
+             const venue = parseMarket(market)?.venue;
+          -  return !!venue && venue !== 'index' && !isRatio(market);
+          +  return !!venue && venue !== 'index' && venue !== 'bitunix-perp' && !isRatio(market);
+           };
+          diff --git a/web/src/lib/markets.ts b/web/src/lib/markets.ts
+          index e4a5ce5..9adb798 100644
+          --- a/web/src/lib/markets.ts
+          +++ b/web/src/lib/markets.ts
+          @@ -5,6 +5,7 @@
+            *  `BTC/USD`, a Lighter market number) the catalogue carries that name. */
+ 
+           export type Venue =
+          +  | 'bitunix-perp'
+             | 'binance-spot'
+             | 'binance-perp'
+             | 'bybit-spot'
+          @@ -35,9 +36,9 @@ export type Venue =
+             /** Series the tradoor server works out: the crypto market cap and its parts, the VIX. */
+             | 'index';
+ 
+          -export const VENUES = [...['binance', 'bybit', 'okx', 'bitget', 'kraken', 'gate', 'aster', 'htx', 'bitfinex', 'bitstamp', 'bingx'].flatMap((e) => [`${e}-spot`, `${e}-perp`]), 'hyperliquid-perp', 'lighter-perp', 'deribit-perp', 'blofin-perp', 'coinbase-spot', 'index'] as readonly Venue[];
+          +export const VENUES = [...['binance', 'bybit', 'okx', 'bitget', 'kraken', 'gate', 'aster', 'htx', 'bitfinex', 'bitstamp', 'bingx'].flatMap((e) => [`${e}-spot`, `${e}-perp`]), 'hyperliquid-perp', 'lighter-perp', 'deribit-perp', 'blofin-perp', 'coinbase-spot', 'bitunix-perp', 'index'] as readonly Venue[];
+ 
+          -const EXCHANGE_NAME: Record<string, string> = { binance: 'Binance', bybit: 'Bybit', okx: 'OKX', bitget: 'Bitget', hyperliquid: 'Hyperliquid', kraken: 'Kraken', lighter: 'Lighter', gate: 'Gate', aster: 'Aster', htx: 'HTX', bitfinex: 'Bitfinex', deribit: 'Deribit', coinbase: 'Coinbase', bitstamp: 'Bitstamp', bingx: 'BingX', blofin: 'BloFin', index: 'Index' };
+          +const EXCHANGE_NAME: Record<string, string> = { bitunix: 'Bitunix Recorded', binance: 'Binance', bybit: 'Bybit', okx: 'OKX', bitget: 'Bitget', hyperliquid: 'Hyperliquid', kraken: 'Kraken', lighter: 'Lighter', gate: 'Gate', aster: 'Aster', htx: 'HTX', bitfinex: 'Bitfinex', deribit: 'Deribit', coinbase: 'Coinbase', bitstamp: 'Bitstamp', bingx: 'BingX', blofin: 'BloFin', index: 'Index' };
+ 
+           export interface MarketRef {
+             venue: Venue;
+          @@ -92,4 +93,4 @@ export function venueLabel(ref: string): string {
+ 
+           export const isPerp = (ref: string): boolean => parseMarket(ref)?.venue.endsWith('perp') ?? false;
+ 
+          -export const DEFAULT_MARKET = 'binance-perp:BTCUSDT';
+          +export const DEFAULT_MARKET = 'bitunix-perp:XRPUSDT';
+          diff --git a/web/src/lib/orderflow.ts b/web/src/lib/orderflow.ts
+          index cbfaf27..5e3dfa3 100644
+          --- a/web/src/lib/orderflow.ts
+          +++ b/web/src/lib/orderflow.ts
+          @@ -497,7 +497,7 @@ export class Flow {
+                 this.offs.push(feed(this));
+                 return;
+               }
+          -    if (!this.venue || this.venue === 'index') {
+          +    if (!this.venue || this.venue === 'index' || this.venue === 'bitunix-perp') {
+                 this.state = { prints: 'none', book: 'none' };
+                 return;
+               }
+          @@ -645,7 +645,7 @@ interface Entry {
+            */
+           export function listenPrints(market: string, listener: { print(time: number, price: number, qty: number, buy: boolean): void; state(state: SocketState): void }): () => void {
+             const venue = parseMarket(market)?.venue;
+          -  if (!venue || venue === 'index') return () => {};
+          +  if (!venue || venue === 'index' || venue === 'bitunix-perp') return () => {};
+             let off: (() => void) | null = null;
+             let closed = false;
+             void (async () => {
+          diff --git a/web/src/panels/ChartPanel.tsx b/web/src/panels/ChartPanel.tsx
+          index d3d2f86..7732383 100644
+          --- a/web/src/panels/ChartPanel.tsx
+          +++ b/web/src/panels/ChartPanel.tsx
+          @@ -2609,9 +2609,9 @@ export function ChartPanel(props: { panel: ChartPanelState; training?: TrainingC
+                   </Show>
+                   <span class="spacer" />
+                   <Show when={status().error}>{(err) => <span class="warn" data-tip={err()}>▲ {err()} · </span>}</Show>
+          -        <span class="dim num bars-info" data-tip={status().source === 'archive' ? 'Stored history, with the exchange filling the newest bars' : status().source === 'ratio' ? 'One market priced in the other: each bar of the first divided by the same bar of the second' : 'Candles from the exchange; this market is not archived here'}>
+          +        <span class="dim num bars-info" data-tip={market().startsWith('bitunix-perp:') ? 'OHLC from recorded QuestDB executions; quantity units and completeness unverified' : status().source === 'archive' ? 'Stored history, with the exchange filling the newest bars' : status().source === 'ratio' ? 'One market priced in the other: each bar of the first divided by the same bar of the second' : 'Candles from the exchange; this market is not archived here'}>
+                     {status().loading ? 'loading… · ' : ''}
+          -          {status().bars.toLocaleString('en-US')} {tl('bars')}{status().source ? ` · ${status().source}` : ''} · {zoneLabel()}
+          +          {status().bars.toLocaleString('en-US')} {tl('bars')}{market().startsWith('bitunix-perp:') ? ' · QuestDB recorded trades' : status().source ? ` · ${status().source}` : ''} · {zoneLabel()}
+                   </span>
+                   {/* With more than one thing on screen: this chart alone, and back. */}
+                   <Show when={!props.training && !mobile() && doc.root.kind === 'split'}>
+          @@ -2735,7 +2735,7 @@ function LiveBadge(props: { market: string; live: LiveStatus; relayed: boolean;
+               digits = Math.max(p.precision, Math.min(MAX_PRICE_DECIMALS, Math.max(digits, decimalsOf(p.price))));
+               return formatPrice(p.price, digits);
+             };
+          -  const state = () => (props.replay ? REPLAY_BADGE : LIVE[props.live]);
+          +  const state = () => props.market.startsWith('bitunix-perp:') ? {label:'RECORDED', tone:'dim', title:'Historical recorded trades only; not live exchange candles'} : (props.replay ? REPLAY_BADGE : LIVE[props.live]);
+             return (
+               <span class="live" data-tip={props.relayed ? tlf('{0} Through the tradoor server, because this network blocks the exchange.', state().title) : state().title}>
+                 <span class={`state ${state().tone}`} classList={{ pulse: props.live === 'connecting' || props.live === 'retrying' }}>
+          diff --git a/web/src/workspace/model.ts b/web/src/workspace/model.ts
+          index 377510c..e3980ab 100644
+          --- a/web/src/workspace/model.ts
+          +++ b/web/src/workspace/model.ts
+          @@ -277,7 +277,7 @@ export interface WorkspaceDoc {
+           export type DropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
+ 
+           export const DEFAULT_STUDIES = 'rsi:14,stochrsi:14:14:3:3';
+          -export const DEFAULT_TIMEFRAME = '1h';
+          +export const DEFAULT_TIMEFRAME = '1m';
+           /** The coins, then the market around them: the index perpetuals, the VIX, IHSG, and the crypto market's own measures. */
+           export const DEFAULT_WATCHLIST = [
+             'binance-perp:BTCUSDT',
+          @@ -351,46 +351,13 @@ export const tabsFor = (first: Panel, ...rest: Panel[]): TabsNode => ({ kind: 't
+ 
+           /** What a first visit opens: the chart over TPO and Values; the watchlist with flow, signals and alerts behind it; liquidations under them. */
+           export function defaultWorkspace(): WorkspaceDoc {
+          -  const group = { link: 'green' as const, market: DEFAULT_MARKET, timeframe: DEFAULT_TIMEFRAME };
+          -  const chart = newPanel('chart', group);
+          -  const tpo = newPanel('tpo', group);
+          -  const values = newPanel('values', group);
+          -  const watchlist = newPanel('watchlist', group);
+          -  const flow = newPanel('flow', group);
+          -  const signals = newPanel('signals', group);
+          -  const alerts = newPanel('alerts', group);
+          -  const liquidations = newPanel('liquidations', group);
+          +  const chart = { ...bareChart({ link: null, market: DEFAULT_MARKET, timeframe: '1m' }), heat: true, heatSettings: 'show=heat;quote=0;extend=off;cellValues=0' };
+             const links = {} as Record<LinkColor, LinkState>;
+          -  for (const c of LINK_COLORS) links[c] = { market: DEFAULT_MARKET, timeframe: DEFAULT_TIMEFRAME };
+          -  return {
+          -    v: 1,
+          -    name: 'Default',
+          -    savedAt: 0,
+          -    root: {
+          -      kind: 'split',
+          -      id: uid('split'),
+          -      dir: 'row',
+          -      sizes: [0.8, 0.2],
+          -      children: [
+          -        {
+          -          kind: 'split',
+          -          id: uid('split'),
+          -          dir: 'column',
+          -          sizes: [0.7, 0.3],
+          -          children: [tabsFor(chart), { kind: 'split', id: uid('split'), dir: 'row', sizes: [0.62, 0.38], children: [tabsFor(tpo), tabsFor(values)] }],
+          -        },
+          -        { kind: 'split', id: uid('split'), dir: 'column', sizes: [0.6, 0.4], children: [tabsFor(watchlist, flow, signals, alerts), tabsFor(liquidations)] },
+          -      ],
+          -    },
+          -    panels: Object.fromEntries([chart, tpo, values, watchlist, flow, signals, alerts, liquidations].map((p) => [p.id, p])),
+          -    links,
+          -    theme: {},
+          -    timeframes: [...FAVORITE_TIMEFRAMES],
+          -    customTimeframes: [],
+          -    sync: { symbol: false, interval: false, crosshair: false, time: false },
+          -    ownTimeframes: true,
+          -    studyDefaults: {},
+          -  };
+          +  for (const c of LINK_COLORS) links[c] = { market: DEFAULT_MARKET, timeframe: '1m' };
+          +  return { v: 1, name: 'Recorded Bitunix preview', savedAt: 0, root: tabsFor(chart), panels: { [chart.id]: chart }, links,
+          +    theme: { background: '#191c19', bull: '#65d32b', bear: '#a34cd0', wickUp: '#65d32b', wickDown: '#a34cd0' },
+          +    timeframes: ['1m','5m','15m','1h'], customTimeframes: [], sync: {symbol:false,interval:false,crosshair:false,time:false}, ownTimeframes: true, studyDefaults: {} };
+          +
+           }
+ 
+           /**
+          CALP_PATCH
+          git apply --check /tmp/calp-history.patch
+          git apply /tmp/calp-history.patch
+          git diff --check
+      - name: Compile original native chart and heatmap
+        run: |
+          set -eu
+          docker build --platform linux/arm64 -t calp-history-web:0.10.2 .
+          test "$(docker image inspect --format '{{.Architecture}}' calp-history-web:0.10.2)" = arm64
+          mkdir -p output/web
+          cid=$(docker create calp-history-web:0.10.2)
+          trap 'docker rm -v "$cid" >/dev/null' EXIT
+          docker cp "$cid:/app/web/." output/web/
+          test -s output/web/index.html
+          find output/web/assets -name 'heatmap-*.wasm' | grep -q .
+          find output/web/assets -name 'tradoor_wasm_bg-*.wasm' | grep -q .
+      - name: Bundle read-only local adapter and corresponding source
+        run: |
+          set -eu
+          cat > output/run.py <<'CALP_PY'
+          #!/usr/bin/env python3
+          """Read-only native chart snapshot server. No trading, no database writes."""
+          import datetime as dt, json, math, pathlib, urllib.parse, http.server, webbrowser, time, sys, collections
+          import adapter
+          ROOT=pathlib.Path(__file__).resolve().parent/'web'
+          MARKET='bitunix-perp:XRPUSDT'
+          COND="provider = 'bitunix' AND venue = 'Bitunix' AND symbol = 'XRPUSDT'"
+          INTERVALS={'1m':60000,'5m':300000,'15m':900000,'30m':1800000,'1h':3600000,'2h':7200000,'4h':14400000,'6h':21600000,'12h':43200000,'1d':86400000,'1w':604800000}
+          def fmt(t):return dt.datetime.fromtimestamp(t/1000,dt.timezone.utc).isoformat().replace('+00:00','Z')
+          def snapshot(end):
+              start=end-86400000
+              doc=adapter.query(f"SELECT timestamp, received_at, price, quantity FROM market_trades WHERE {COND} AND timestamp >= '{fmt(start)}' AND timestamp < '{fmt(end)}' ORDER BY timestamp, received_at LIMIT 200001")
+              rows=adapter.dataset(doc,['timestamp','received_at','price','quantity'])
+              if not rows or len(rows)>200000: raise ValueError('Missing trades or row limit reached')
+              bars={}
+              for t,r,p,q in rows:
+                  at=adapter.ms(t); adapter.ms(r); p=float(adapter.num(p));q=float(adapter.num(q));k=at//60000*60000
+                  if not start<=at<end: raise ValueError('Trade outside requested range')
+                  if k not in bars: bars[k]=[k,p,p,p,p,q]
+                  else:
+                      b=bars[k];b[2]=max(b[2],p);b[3]=min(b[3],p);b[4]=p;b[5]+=q
+              hstart=end-10800000
+              heat=adapter.query(f"SELECT ts, provider, venue, symbol, mid_price, bid_prices, bid_sizes, ask_prices, ask_sizes FROM liquidity_heatmap_frames_10s WHERE {COND} AND ts >= '{fmt(hstart)}' AND ts < '{fmt(end)}' ORDER BY ts LIMIT 1081")
+              if len(heat['dataset'])>1080:raise ValueError('Liquidity row limit exceeded')
+              # Validate the full snapshot immediately; no generated frames.
+              _,_,frames,levels,bins,gap,clip=adapter.heat(heat,15000)
+              print(f'{len(rows)} trade records; {len(bars)} 1m trade-derived bars; {frames} depth frames; {levels} levels; max gap {gap} ms; clipped {clip}.',flush=True)
+              return sorted(bars.values()),heat,start,end
+
+          def fold(bars,interval,start,end):
+              width=INTERVALS[interval];out={};offset=345600000 if interval=='1w' else 0
+              for t,o,h,l,c,v in bars:
+                  k=(t-offset)//width*width+offset
+                  if k<start or k+width>end:continue
+                  if k not in out:out[k]=[k,o,h,l,c,v, -1]
+                  else:
+                      b=out[k];b[2]=max(b[2],h);b[3]=min(b[3],l);b[4]=c;b[5]+=v
+              return list(out.values())
+
+          def main():
+              if not (ROOT/'index.html').is_file():raise ValueError('Built web folder missing; extract the complete GitHub artifact')
+              end=int(time.time()//60)*60000
+              bars,heat,start,end=snapshot(end)
+              folded={i:fold(bars,i,start,end) for i in INTERVALS};cache={}
+              class Handler(http.server.SimpleHTTPRequestHandler):
+                  extensions_map={**http.server.SimpleHTTPRequestHandler.extensions_map, ".wasm":"application/wasm", ".js":"text/javascript"}
+                  def __init__(self,*a,**kw):super().__init__(*a,directory=str(ROOT),**kw)
+                  def end_headers(self):
+                      self.send_header('Cache-Control','no-store')
+                      self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")
+                      self.send_header('X-Content-Type-Options','nosniff');super().end_headers()
+                  def reply(self,body,status=200,ctype='application/json'):
+                      if not isinstance(body,bytes):body=json.dumps(body,allow_nan=False).encode()
+                      self.send_response(status);self.send_header('Content-Type',ctype);self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+                  def do_HEAD(self):self.send_error(405)
+                  def do_POST(self):self.send_error(405)
+                  do_PUT=do_PATCH=do_DELETE=do_POST
+                  def do_GET(self):
+                      if self.headers.get('Host')!=f'127.0.0.1:{self.server.server_port}':return self.send_error(403)
+                      u=urllib.parse.urlsplit(self.path);q=urllib.parse.parse_qs(u.query);val=lambda k,d=None:q.get(k,[d])[0]
+                      try:
+                          if u.path=='/api/catalog':return self.reply({'updatedAt':end,'venues':[{'id':'bitunix-perp','label':'Bitunix Recorded','count':1,'error':None}],'columns':['symbol','base','quote','priceDecimals','quoteVolume24h','lastPrice','changePct','native'],'markets':{'bitunix-perp':[['XRPUSDT','XRP','USDT',4,None,None,None,'XRPUSDT']]}})
+                          if u.path=='/api/heatmap/markets':return self.reply({'markets':[{'market':MARKET,'step':float(adapter.STEP)}]})
+                          if u.path=='/api/footprint/markets':return self.reply({'markets':[],'keptDays':0})
+                          if u.path=='/api/calp/candles':
+                              if val('market')!=MARKET or val('interval') not in folded:return self.reply({'error':'unsupported recorded market or timeframe'},400)
+                              a=int(val('start',start));b=int(val('end',end));n=min(1500,max(1,int(val('limit',999))))
+                              return self.reply([r for r in folded[val('interval')] if a<=r[0]<=b][-n:])
+                          if u.path=='/api/heatmap':
+                              if val('market')!=MARKET:return self.reply({'error':'unsupported market'},400)
+                              every=int(val('every','15000'));a=int(val('from',start));b=int(val('to',end))
+                              if every not in (15000,60000,300000,900000,3600000):return self.reply({'error':'unsupported width'},400)
+                              key=(every,max(a,end-10800000),min(b,end))
+                              if key not in cache:
+                                  d=dict(heat);d['dataset']=[r for r in heat['dataset'] if a<=adapter.ms(r[0])<b];d['count']=len(d['dataset'])
+                                  if not d['dataset']:return self.reply(b'',404,'application/octet-stream')
+                                  cache[key]=adapter.heat(d,every)[1]
+                              return self.reply(cache[key],200,'application/octet-stream')
+                          if u.path.startswith(('/api/','/data/')):return self.reply({'error':'not enabled in read-only preview'},404)
+                          target=pathlib.Path(self.translate_path(u.path)).resolve()
+                          if not target.is_relative_to(ROOT.resolve()) or (target.is_dir() and u.path!='/'):return self.send_error(404)
+                          return super().do_GET()
+                      except (ValueError,KeyError,TypeError) as e:return self.reply({'error':str(e)},400)
+                  def log_message(self,*a):pass
+              with http.server.ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
+                  url=f'http://127.0.0.1:{server.server_port}/';print('OPEN:',url, '\nFrozen recorded snapshot. No database writes, no trading access. Ctrl+C stops only this preview.',flush=True);webbrowser.open(url);server.serve_forever()
+          if __name__=='__main__':
+              try:main()
+              except KeyboardInterrupt:pass
+              except Exception as e:sys.exit(f'Preview stopped: {e}')
+          CALP_PY
+          cat > output/adapter.py <<'CALP_PY'
+          #!/usr/bin/env python3
+          """Read-only XRPUSDT historical adapter proof. No installs, writes or order access.
+          Native format based on Tradoor 0.10.2 footprint.rs and codec/heat.rs.
+          """
+          import argparse, collections, datetime as dt, json, math, pathlib, urllib.request, urllib.parse, zlib
+          from decimal import Decimal
+          D=Decimal
+          MARKET='bitunix-perp:XRPUSDT'
+          TICK=D('0.0001')  # observed sample grid; not exchange metadata verification
+          STEP=D('0.0005')  # display bin, covers the recorded depth in the samples
+          ROWS=256
+
+          def ms(s):
+              t=dt.datetime.fromisoformat(s.replace('Z','+00:00'))
+              if t.tzinfo is None: raise ValueError('timestamp must be timezone-aware')
+              return int(t.timestamp()*1000)
+
+          def num(x):
+              d=D(str(x))
+              if not d.is_finite() or d<=0: raise ValueError('invalid price or quantity')
+              return d
+
+          def dataset(doc, names):
+              if 'error' in doc: raise ValueError(doc['error'])
+              if [c['name'] for c in doc['columns']] != names: raise ValueError('unexpected source schema')
+              if doc.get('count') != len(doc['dataset']): raise ValueError('row count mismatch')
+              return doc['dataset']
+
+          def trades(doc):
+              rows=dataset(doc,['timestamp','received_at','side','price','quantity'])
+              if not rows: raise ValueError('no trade records')
+              bars={}; totals=collections.defaultdict(Decimal); duplicates=len(rows)-len(set(map(tuple,rows)))
+              for t,r,s,p,q in rows:
+                  time=ms(t); ms(r); p=num(p); q=num(q)
+                  if s not in ('buy','sell') or p%TICK: raise ValueError('unexpected side or price grid')
+                  at=time//60000*60000; b=bars.setdefault(at,{'trades':0,'levels':{}}); b['trades']+=1
+                  l=b['levels'].setdefault(p,[D(0),D(0)]); l[s=='sell']+=q; totals[s]+=q
+              result={'market':MARKET,'tick':float(TICK),'bars':[{'at':at,'trades':b['trades'],'levels':[[float(p),float(v[0]),float(v[1])] for p,v in sorted(b['levels'].items())]} for at,b in sorted(bars.items())]}
+              assert sum(b['trades'] for b in result['bars'])==len(rows)
+              for i,s in enumerate(('buy','sell')):
+                  if not math.isclose(sum(v[i+1] for b in result['bars'] for v in b['levels']),float(totals[s]),rel_tol=1e-12): raise ValueError('quantity conservation failed')
+              return result,totals,duplicates
+
+          def uv(out,v):
+              if v<0: raise ValueError('negative varint')
+              while v>=128: out.append((v&127)|128); v>>=7
+              out.append(v)
+
+          def iv(out,v): uv(out,2*v if v>=0 else -2*v-1)
+          def encode(cols):
+              out=bytearray();uv(out,len(cols));prev=None
+              for k,base,q in cols:
+                  uv(out,k if prev is None else k-prev[0]-1);iv(out,base-(prev[1] if prev else 0));run=0
+                  for i,v in enumerate(q):
+                      j=base+i-prev[1] if prev else -1; was=prev[2][j] if prev and 0<=j<ROWS else 0
+                      change=v-was
+                      if not change: run+=1
+                      else: uv(out,run);iv(out,change);run=0
+                  if run: uv(out,run)
+                  prev=(k,base,q)
+              return bytes(out)
+
+          def heat(doc,every=15000):
+              rows=dataset(doc,['ts','provider','venue','symbol','mid_price','bid_prices','bid_sizes','ask_prices','ask_sizes'])
+              if not rows: raise ValueError('no book records')
+              columns={}; last=None; n=0; gaps=[]; clipping=0
+              for t,provider,venue,symbol,mid,bp,bq,ap,aq in rows:
+                  time=ms(t); mid=num(mid)
+                  if last is not None:
+                      if time<=last: raise ValueError('duplicate or unsorted book timestamp')
+                      gaps.append(time-last)
+                  last=time
+                  if (provider,venue,symbol)!=('bitunix','Bitunix','XRPUSDT'): raise ValueError('wrong source market')
+                  if not bp or not ap or len(bp)!=len(bq) or len(ap)!=len(aq): raise ValueError('bad depth arrays')
+                  bp,bq,ap,aq=([num(x) for x in a] for a in (bp,bq,ap,aq))
+                  if any(a<=b for a,b in zip(bp,bp[1:])) or any(a>=b for a,b in zip(ap,ap[1:])) or bp[0]>=ap[0]: raise ValueError('unsorted or crossed book')
+                  if abs((bp[0]+ap[0])/2-mid)>D('0.00000001'): raise ValueError('midpoint mismatch')
+                  base=int(mid//STEP)-ROWS//2; sizes=[D(0)]*ROWS
+                  for p,q in list(zip(bp,bq))+list(zip(ap,aq)):
+                      n+=1; i=int(p//STEP)-base
+                      if 0<=i<ROWS: sizes[i]+=q
+                      else: clipping+=1
+                  quant=[max(1,math.floor(16*math.log2(1+100*float(s))+.5)) if s else 0 for s in sizes]
+                  k=time//every
+                  columns[k]=(k,base,quant) # last observed snapshot per bin, no forward fill
+              cols=list(columns.values()); raw=encode(cols); comp=zlib.compressobj(wbits=-15); packed=comp.compress(raw)+comp.flush()
+              if zlib.decompress(packed,wbits=-15)!=raw: raise ValueError('compression failed')
+              return raw,packed,len(rows),n,len(cols),max(gaps,default=0),clipping
+
+          def query(sql):
+              url='http://127.0.0.1:9000/exec?'+urllib.parse.urlencode({'query':sql})
+              with urllib.request.urlopen(url,timeout=25) as r:
+                  b=r.read(16_000_001)
+              if len(b)>16_000_000: raise ValueError('response exceeded test limit')
+              return json.loads(b)
+
+          def run(a,b):
+              fp,tot,dup=trades(a); raw,packed,frames,levels,cols,gap,clipped=heat(b)
+              print('CALP HISTORICAL ADAPTER / READ-ONLY TEST')
+              print('Market:',MARKET,'| Recorded side: PROVISIONAL | Quantity units: UNVERIFIED')
+              print('Trade records:',sum(x['trades'] for x in fp['bars']),'| minute buckets:',len(fp['bars']),'| identical rows:',dup)
+              print('Reported buy:',tot['buy'],'| reported sell:',tot['sell'],'| difference:',tot['buy']-tot['sell'])
+              print('Book frames:',frames,'| recorded levels:',levels,'| largest frame gap (ms):',gap)
+              print('Native footprint format: PASS (volume preserved)')
+              print('Native heat format: encoded',cols,'15-second bins;',len(packed),'compressed bytes; clipped levels:',clipped)
+              print('No synthetic frames. No database writes. Not connected to renderer on this Mac yet.')
+              return fp,raw,packed
+
+          if __name__=='__main__':
+              p=argparse.ArgumentParser(description=__doc__);p.add_argument('--live',action='store_true');p.add_argument('--samples',type=pathlib.Path,default=pathlib.Path.home()/'Downloads');args=p.parse_args()
+              try:
+                  if args.live:
+                      end=dt.datetime.now(dt.timezone.utc).replace(second=0,microsecond=0);start=end-dt.timedelta(minutes=10)
+                      fmt=lambda d:d.strftime('%Y-%m-%dT%H:%M:%S.000000Z')
+                      span=lambda field:f"{field} >= '{fmt(start)}' AND {field} < '{fmt(end)}'"
+                      condition="provider = 'bitunix' AND venue = 'Bitunix' AND symbol = 'XRPUSDT'"
+                      a=query(f'SELECT timestamp, received_at, side, price, quantity FROM market_trades WHERE {condition} AND {span("timestamp")} ORDER BY timestamp, received_at LIMIT 20001')
+                      b=query(f'SELECT ts, provider, venue, symbol, mid_price, bid_prices, bid_sizes, ask_prices, ask_sizes FROM liquidity_heatmap_frames_10s WHERE {condition} AND {span("ts")} ORDER BY ts LIMIT 61')
+                      if len(a['dataset'])>20000 or len(b['dataset'])>60: raise ValueError('test row cap reached; refusing partial data')
+                  else:
+                      a,b=[json.loads((args.samples/name).read_text()) for name in ('CALP_Trade_Sample.json','CALP_Liquidity_Sample.json')]
+                  run(a,b)
+              except Exception as e:
+                  p.exit(1,f'ADAPTER TEST STOPPED: {e}\nNo changes made.\n')
+          CALP_PY
+          python3 -m py_compile output/run.py output/adapter.py
+          rm -rf output/__pycache__
+          cp /tmp/calp-history.patch output/native-history.patch
+          git archive --format=tar.gz --prefix=tradoor-0.10.2/ HEAD > output/tradoor-source.tar.gz
+          git rev-parse HEAD > output/source-commit.txt
+          cp LICENSE output/LICENSE-Tradoor.txt
+          cat > output/README.txt <<'CALP_README'
+          Native chart historical preview; Python 3 required. Extract complete artifact and run python3 run.py.
+          Read-only QuestDB on 127.0.0.1:9000. Frozen 24h Bitunix XRPUSDT trade-derived candle history, up to 3h depth.
+          No Coinbase or Binance substitution; no live, credentials, database writes or trading. Recorded units unverified.
+          AGPL-3.0-only upstream: source archive and native-history.patch included. Apply patch to source to reconstruct modifications.
+          CALP_README
+      - uses: actions/upload-artifact@v4
+        with:
+          name: calp-native-recorded-history
+          path: output/
+          retention-days: 3
